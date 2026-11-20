@@ -37,7 +37,8 @@ impl TranscriptionsRequest {
         stream: Option<bool>,
         response_format: Option<TranscriptionsResponseFormat>,
     ) -> Result<Form, Error> {
-        let mut form = Form::new().part("file", self.file.into_part()?);
+        let file = self.file.into_part()?;
+        let mut form = Form::new();
 
         if let Some(model) = self.fields.model {
             form = form.text("model", model);
@@ -55,7 +56,7 @@ impl TranscriptionsRequest {
             form = add_field(form, key, value);
         }
 
-        Ok(form)
+        Ok(form.part("file", file))
     }
 }
 

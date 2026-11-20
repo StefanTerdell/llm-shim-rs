@@ -127,6 +127,37 @@ async fn sends_the_file_and_fields_as_multipart_and_parses_json() {
 }
 
 #[tokio::test]
+async fn sends_the_file_after_every_other_field() {
+    let server = MockSse::start(Script::text("1\n00:00:00,000 --> 00:00:01,000\nHello\n")).await;
+
+    non_streaming_transcriptions(
+        &server.transcriptions_url,
+        request(json!({"response_format": "srt", "language": "en", "timestamp_granularities": ["word"]})),
+        TranscriptionsOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let sent = server.single_request();
+    let names: Vec<&str> = sent
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "model",
+            "response_format",
+            "language",
+            "timestamp_granularities",
+            "file"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn plain_text_formats_come_back_as_text_with_estimated_tokens() {
     let server = MockSse::start(Script::text(
         "1\n00:00:00,000 --> 00:00:01,000\nHello world\n",
