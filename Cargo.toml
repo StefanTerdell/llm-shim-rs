@@ -1,6 +1,6 @@
 [package]
 name = "llm-shim"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 description = "Thin passthrough layer for LLM HTTP APIs with TPS throttling, token stats and reasoning remapping"
 license = "MIT"
@@ -24,7 +24,7 @@ schemars = { version = "1", features = ["arrayvec07", "indexmap2", "preserve_ord
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_with = { version = "3", default-features = false, features = ["std", "macros"] }
-stefans-utils = { version = "0.12", features = ["secret-serialize-redacted"] }
+stefans-utils = "0.14.1"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["full"] }

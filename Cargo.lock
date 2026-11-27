@@ -991,7 +991,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llm-shim"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "arrayvec",
  "async-stream",
@@ -1786,9 +1786,9 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stefans-utils"
-version = "0.12.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4fddc236bfac712a30607d88cfcb41b2a5795d551b162ab2a38a660917eeb6f"
+checksum = "4dd8d7d85f76c5aa80f29c901faf7857ba4f22e2954325ad4e83d42a3a4b1e4d"
 dependencies = [
  "indexmap 2.14.2",
  "paste",
