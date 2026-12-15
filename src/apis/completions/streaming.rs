@@ -52,6 +52,8 @@ pub async fn streaming_completion<'a>(
         request = credentials.apply(request);
     }
 
+    request = request.headers(options.headers);
+
     let mut stats = StreamStats::new(Instant::now(), body.common.estimate_tokens());
     let mut pacer = TpsThrottler::new(options.max_tps, stats.requested);
     let mut stream = sse::send(request).await?;

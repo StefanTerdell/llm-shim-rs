@@ -1,4 +1,4 @@
-use reqwest::Client;
+use reqwest::{Client, header::HeaderMap};
 use std::time::Duration;
 use stefans_utils::prelude::AsClone;
 
@@ -9,6 +9,7 @@ use crate::{tps_throttler::DEFAULT_MAX_TPS_SAMPLE_INTERVAL, traits::max_tps::Max
 pub struct DecisionsOptions<'a> {
     pub client: Option<Client>,
     pub credentials: Option<Credentials>,
+    pub headers: HeaderMap,
     pub max_tps: Option<&'a dyn MaxTps>,
     pub max_tps_sample_interval: Option<Duration>,
 }
@@ -18,6 +19,7 @@ impl Default for DecisionsOptions<'_> {
         Self {
             client: None,
             credentials: None,
+            headers: HeaderMap::new(),
             max_tps: None,
             max_tps_sample_interval: Some(DEFAULT_MAX_TPS_SAMPLE_INTERVAL),
         }
@@ -42,6 +44,18 @@ impl DecisionsOptions<'_> {
 
     pub fn without_credentials(mut self) -> Self {
         self.credentials = None;
+        self
+    }
+
+    /// Headers sent with every request. Each replaces any header of the same
+    /// name the shim would otherwise send, credentials included.
+    pub fn with_headers(mut self, headers: HeaderMap) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub fn without_headers(mut self) -> Self {
+        self.headers = HeaderMap::new();
         self
     }
 

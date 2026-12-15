@@ -38,25 +38,33 @@ pub async fn streaming_chat_completion<'a>(
 ) -> Result<StreamingChatCompletionResponse<'a>, Error> {
     let mut body = body.into();
 
-    let (client, credentials, max_tps, mut reasoning_remapping_state, output_token_counting) =
-        match options.into() {
-            Some(options) => (
-                options.client.unwrap_or_default(),
-                options.credentials,
-                options.max_tps,
-                options
-                    .reasoning_remapping
-                    .map(|config| config.into_state()),
-                options.output_token_counting,
-            ),
-            None => (
-                Default::default(),
-                None,
-                None,
-                None,
-                OutputTokenCounting::default(),
-            ),
-        };
+    let (
+        client,
+        credentials,
+        headers,
+        max_tps,
+        mut reasoning_remapping_state,
+        output_token_counting,
+    ) = match options.into() {
+        Some(options) => (
+            options.client.unwrap_or_default(),
+            options.credentials,
+            options.headers,
+            options.max_tps,
+            options
+                .reasoning_remapping
+                .map(|config| config.into_state()),
+            options.output_token_counting,
+        ),
+        None => (
+            Default::default(),
+            None,
+            Default::default(),
+            None,
+            None,
+            OutputTokenCounting::default(),
+        ),
+    };
 
     let requested_logprobs = body.common.logprobs.as_bool();
     let requested_usage = body
@@ -85,6 +93,8 @@ pub async fn streaming_chat_completion<'a>(
     if let Some(credentials) = credentials {
         request = credentials.apply(request);
     }
+
+    request = request.headers(headers);
 
     let mut stats = StreamStats::new(Instant::now(), body.common.estimate_tokens());
     let mut pacer = TpsThrottler::new(max_tps, stats.requested);

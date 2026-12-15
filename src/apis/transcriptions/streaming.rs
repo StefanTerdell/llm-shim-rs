@@ -48,6 +48,8 @@ pub async fn streaming_transcriptions<'a>(
         builder = credentials.apply(builder);
     }
 
+    builder = builder.headers(options.headers);
+
     let mut stats = StreamStats::new(Instant::now(), 0);
     let mut pacer = TpsThrottler::new(max_tps, stats.requested);
     let response = send_checked(builder).await?;

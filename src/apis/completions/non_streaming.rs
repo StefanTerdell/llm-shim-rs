@@ -29,6 +29,8 @@ pub async fn non_streaming_completion<'a>(
         request = credentials.apply(request);
     }
 
+    request = request.headers(options.headers);
+
     let mut stats = StreamStats::new(Instant::now(), body.common.estimate_tokens());
 
     let (mut body, chunk) = pace_once(

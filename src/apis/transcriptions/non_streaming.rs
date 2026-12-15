@@ -38,6 +38,8 @@ pub async fn non_streaming_transcriptions<'a>(
         builder = credentials.apply(builder);
     }
 
+    builder = builder.headers(options.headers);
+
     let mut stats = StreamStats::new(Instant::now(), 0);
 
     let (body, chunk) = pace_once(

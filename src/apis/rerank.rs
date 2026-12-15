@@ -32,6 +32,8 @@ pub async fn rerank<'a>(
         request = credentials.apply(request);
     }
 
+    request = request.headers(options.headers);
+
     let input_tokens_estimate = body.estimate_tokens();
     let mut stats = StreamStats::new(Instant::now(), input_tokens_estimate);
     stats.output_tokens_is_estimate = false;
