@@ -21,7 +21,7 @@ use crate::{
     sse::{self, Event, JsonFrameBuffer},
     stats::StreamStats,
     tps_throttler::TpsThrottler,
-    traits::estimate_tokens::EstimateTokens,
+    traits::estimate_tokens::TokenCounter,
 };
 
 use async_stream::try_stream;
@@ -51,6 +51,7 @@ pub async fn streaming_transcriptions<'a>(
     builder = builder.headers(options.headers);
 
     let mut stats = StreamStats::new(Instant::now(), 0);
+    let mut counter = TokenCounter::default();
     let mut pacer = TpsThrottler::new(max_tps, stats.requested);
     let response = send_checked(builder).await?;
 
@@ -65,7 +66,7 @@ pub async fn streaming_transcriptions<'a>(
 
         return Ok(Box::pin(try_stream! {
             for event in &normalized {
-                record(event, &mut stats, &mut pacer).await;
+                record(event, &mut stats, &mut counter, &mut pacer).await;
             }
 
             match passthrough {
@@ -113,7 +114,7 @@ pub async fn streaming_transcriptions<'a>(
                 return;
             }
 
-            record(&event, &mut stats, &mut pacer).await;
+            record(&event, &mut stats, &mut counter, &mut pacer).await;
 
             let is_done = matches!(event, TranscriptionsStreamEvent::Done { .. });
 
@@ -125,7 +126,7 @@ pub async fn streaming_transcriptions<'a>(
         }
 
         if let Some(event) = normalizer.and_then(EventNormalizer::finish) {
-            record(&event, &mut stats, &mut pacer).await;
+            record(&event, &mut stats, &mut counter, &mut pacer).await;
             yield StreamingTranscriptionsEvent::Event { event };
         }
 
@@ -136,11 +137,12 @@ pub async fn streaming_transcriptions<'a>(
 async fn record(
     event: &TranscriptionsStreamEvent,
     stats: &mut StreamStats,
+    counter: &mut TokenCounter,
     pacer: &mut TpsThrottler<'_>,
 ) {
     match event {
         TranscriptionsStreamEvent::Delta { delta, .. } => {
-            let tokens = delta.estimate_tokens();
+            let tokens = counter.add(delta);
             stats.output_tokens += tokens;
             stats.chunks.push(pacer.pace(tokens).await);
         }

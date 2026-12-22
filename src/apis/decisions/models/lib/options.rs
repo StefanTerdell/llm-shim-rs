@@ -12,6 +12,7 @@ pub struct DecisionsOptions<'a> {
     pub headers: HeaderMap,
     pub max_tps: Option<&'a dyn MaxTps>,
     pub max_tps_sample_interval: Option<Duration>,
+    pub reject_remote_media: bool,
 }
 
 impl Default for DecisionsOptions<'_> {
@@ -22,11 +23,17 @@ impl Default for DecisionsOptions<'_> {
             headers: HeaderMap::new(),
             max_tps: None,
             max_tps_sample_interval: Some(DEFAULT_MAX_TPS_SAMPLE_INTERVAL),
+            reject_remote_media: false,
         }
     }
 }
 
 impl DecisionsOptions<'_> {
+    pub fn with_reject_remote_media(mut self, reject: bool) -> Self {
+        self.reject_remote_media = reject;
+        self
+    }
+
     pub fn with_client(mut self, client: impl AsClone<Client>) -> Self {
         self.client = Some(client.as_clone());
         self

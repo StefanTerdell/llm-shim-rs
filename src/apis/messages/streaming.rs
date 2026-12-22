@@ -10,10 +10,11 @@ use crate::{
         },
     },
     error::Error,
+    remote_media,
     sse::{self, Event, JsonFrameBuffer},
     stats::StreamStats,
     tps_throttler::TpsThrottler,
-    traits::estimate_tokens::EstimateTokens,
+    traits::estimate_tokens::{EstimateTokens, TokenCounter},
 };
 
 use async_stream::try_stream;
@@ -30,6 +31,9 @@ pub async fn streaming_messages<'a>(
 ) -> Result<StreamingMessagesResponse<'a>, Error> {
     let body = body.into();
     let options = options.into().unwrap_or_default();
+    if options.reject_remote_media && remote_media::in_messages(&body.common) {
+        return Err(Error::RemoteMedia);
+    }
 
     let client = options.client.unwrap_or_default();
     let max_tps = options.max_tps;
@@ -56,6 +60,8 @@ pub async fn streaming_messages<'a>(
     let mut frames = JsonFrameBuffer::default();
 
     Ok(Box::pin(try_stream! {
+        let mut counter = TokenCounter::default();
+
         while let Some(Event { data, .. }) = stream.next().await.transpose()? {
             let Some(event) = frames.push::<MessagesStreamEvent>(data)? else {
                 continue;
@@ -69,12 +75,12 @@ pub async fn streaming_messages<'a>(
                     }
                 }
                 MessagesStreamEvent::ContentBlockStart { content_block, .. } => {
-                    let tokens = content_block.estimate_tokens();
+                    let tokens = counter.add(content_block);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }
                 MessagesStreamEvent::ContentBlockDelta { delta, .. } => {
-                    let tokens = delta.estimate_tokens();
+                    let tokens = counter.add(delta);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }

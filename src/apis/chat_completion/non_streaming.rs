@@ -9,6 +9,7 @@ use crate::{
         lib::options::ChatCompletionOptions,
     },
     error::{Error, send_checked},
+    remote_media,
     stats::StreamStats,
     tps_throttler::pace_once,
     traits::estimate_tokens::EstimateTokens,
@@ -24,6 +25,9 @@ pub async fn non_streaming_chat_completion<'a>(
 ) -> Result<NonStreamingChatCompletionResponse, Error> {
     let body = body.into();
     let options = options.into().unwrap_or_default();
+    if options.reject_remote_media && remote_media::in_chat_completion(&body.common) {
+        return Err(Error::RemoteMedia);
+    }
     let client = options.client.unwrap_or_default();
     let mut remapper = options
         .reasoning_remapping

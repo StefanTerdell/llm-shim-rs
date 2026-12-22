@@ -10,6 +10,7 @@ use crate::{
         streaming::DEFAULT_ANTHROPIC_VERSION,
     },
     error::{Error, send_checked},
+    remote_media,
     stats::StreamStats,
     tps_throttler::pace_once,
     traits::estimate_tokens::EstimateTokens,
@@ -25,6 +26,9 @@ pub async fn non_streaming_messages<'a>(
 ) -> Result<NonStreamingMessagesResponse, Error> {
     let body = body.into();
     let options = options.into().unwrap_or_default();
+    if options.reject_remote_media && remote_media::in_messages(&body.common) {
+        return Err(Error::RemoteMedia);
+    }
     let client = options.client.unwrap_or_default();
 
     let mut request = client.post(url).json(&body).header(

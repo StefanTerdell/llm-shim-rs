@@ -22,6 +22,8 @@ pub enum Error {
     UpstreamStatus { status: StatusCode, body: String },
     #[error("{0}")]
     Translation(String),
+    #[error("images, audio, video and files must be embedded, not given by URL")]
+    RemoteMedia,
 }
 
 pub(crate) async fn send_checked(request: RequestBuilder) -> Result<Response, Error> {

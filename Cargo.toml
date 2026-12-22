@@ -1,6 +1,6 @@
 [package]
 name = "llm-shim"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "Thin passthrough layer for LLM HTTP APIs with TPS throttling, token stats and reasoning remapping"
 license = "MIT"
@@ -13,10 +13,12 @@ categories = ["api-bindings", "web-programming::http-client"]
 arrayvec = { version = "0.7", features = ["serde"] }
 async-stream = "0.3"
 async-trait = "0.1"
+base64 = "0.23.1"
 bytes = "1"
 derive_aliases = "0.4"
 either = { version = "1", features = ["serde"] }
 eventsource-stream = "0.2"
+imagesize = "0.15.0"
 indexmap = { version = "2", features = ["serde"] }
 itertools = "0.15"
 reqwest = { version = "0.13", features = ["json", "multipart", "stream"] }

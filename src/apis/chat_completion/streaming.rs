@@ -18,10 +18,11 @@ use crate::{
         },
     },
     error::Error,
+    remote_media,
     sse::{self, Event, JsonFrameBuffer},
     stats::StreamStats,
     tps_throttler::TpsThrottler,
-    traits::estimate_tokens::EstimateTokens,
+    traits::estimate_tokens::{EstimateTokens, TokenCounter},
 };
 
 use async_stream::try_stream;
@@ -37,6 +38,14 @@ pub async fn streaming_chat_completion<'a>(
     options: impl Into<Option<ChatCompletionOptions<'a>>>,
 ) -> Result<StreamingChatCompletionResponse<'a>, Error> {
     let mut body = body.into();
+    let options = options.into();
+    if options
+        .as_ref()
+        .is_some_and(|options| options.reject_remote_media)
+        && remote_media::in_chat_completion(&body.common)
+    {
+        return Err(Error::RemoteMedia);
+    }
 
     let (
         client,
@@ -45,7 +54,7 @@ pub async fn streaming_chat_completion<'a>(
         max_tps,
         mut reasoning_remapping_state,
         output_token_counting,
-    ) = match options.into() {
+    ) = match options {
         Some(options) => (
             options.client.unwrap_or_default(),
             options.credentials,
@@ -103,6 +112,7 @@ pub async fn streaming_chat_completion<'a>(
 
     Ok(Box::pin(try_stream! {
         let mut last_metadata = IndexMap::new();
+        let mut counter = TokenCounter::default();
 
         while let Some(Event { data, .. }) = stream.next().await.transpose()? {
             if data == "[DONE]" {
@@ -144,7 +154,7 @@ pub async fn streaming_chat_completion<'a>(
                             choice.common.logprobs = Some(logprobs);
                         }
                     } else {
-                        let count = choice.delta.estimate_tokens();
+                        let count = counter.add(&choice.delta);
                         if count > 0 {
                             stats.output_tokens_is_estimate = true;
                             stats.output_tokens += count;

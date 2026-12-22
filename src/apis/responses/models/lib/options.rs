@@ -19,6 +19,7 @@ pub struct ResponsesOptions<'a> {
     pub max_tps_sample_interval: Option<Duration>,
     pub reasoning_remapping: Option<ResponsesReasoningRemappingConfig>,
     pub non_streaming_mode: NonStreamingMode,
+    pub reject_remote_media: bool,
 }
 
 impl Default for ResponsesOptions<'_> {
@@ -31,11 +32,17 @@ impl Default for ResponsesOptions<'_> {
             max_tps_sample_interval: Some(DEFAULT_MAX_TPS_SAMPLE_INTERVAL),
             reasoning_remapping: None,
             non_streaming_mode: NonStreamingMode::default(),
+            reject_remote_media: false,
         }
     }
 }
 
 impl ResponsesOptions<'_> {
+    pub fn with_reject_remote_media(mut self, reject: bool) -> Self {
+        self.reject_remote_media = reject;
+        self
+    }
+
     pub fn with_client(mut self, client: impl AsClone<Client>) -> Self {
         self.client = Some(client.as_clone());
         self

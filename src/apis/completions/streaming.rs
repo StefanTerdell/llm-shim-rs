@@ -15,7 +15,7 @@ use crate::{
     sse::{self, Event, JsonFrameBuffer},
     stats::StreamStats,
     tps_throttler::TpsThrottler,
-    traits::estimate_tokens::EstimateTokens,
+    traits::estimate_tokens::{EstimateTokens, TokenCounter},
 };
 
 use async_stream::try_stream;
@@ -60,6 +60,8 @@ pub async fn streaming_completion<'a>(
     let mut frames = JsonFrameBuffer::default();
 
     Ok(Box::pin(try_stream! {
+        let mut counter = TokenCounter::default();
+
         while let Some(Event { data, .. }) = stream.next().await.transpose()? {
             if data == "[DONE]" {
                 yield StreamingCompletionEvent::Done { stats };
@@ -71,7 +73,7 @@ pub async fn streaming_completion<'a>(
             };
 
             if let Some(choices) = &chunk.choices {
-                let chunk_tokens = choices.iter().map(|choice| choice.text.estimate_tokens()).sum();
+                let chunk_tokens = choices.iter().map(|choice| counter.add(&choice.text)).sum();
                 if chunk_tokens > 0 {
                     stats.output_tokens_is_estimate = true;
                     stats.output_tokens += chunk_tokens;

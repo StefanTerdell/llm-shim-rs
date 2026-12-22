@@ -1,3 +1,7 @@
+mod media;
+mod text;
+
+use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::{
@@ -24,311 +28,335 @@ use crate::{
     apis::systemone::models::api::request::SystemOneRequestBody,
 };
 
+use text::TextCounter;
+
+const PRIMING_OVERHEAD: f64 = 8.0;
+const MESSAGE_OVERHEAD: f64 = 4.0;
+const TOOL_CALL_OVERHEAD: f64 = 8.0;
+const TOOLS_OVERHEAD: f64 = 120.0;
+const TOOL_DEFINITION_RATIO: f64 = 0.85;
+
 pub trait EstimateTokens {
-    /// Tokenizer-free prompt estimate for fallback accounting when a
-    /// stream ends before usage arrives. Deliberately biased high.
-    fn estimate_tokens(&self) -> u32;
+    fn estimate_tokens_unrounded(&self) -> f64;
+
+    fn estimate_tokens(&self) -> u32 {
+        self.estimate_tokens_unrounded().ceil() as u32
+    }
 }
 
-impl EstimateTokens for CommonChatCompletionRequestBody {
-    /// Tokenizer-free prompt estimate for fallback accounting when a stream ends
-    /// before `usage` arrives. Deliberately biased high. Constants are knobs —
-    /// calibrate them (see below).
-    fn estimate_tokens(&self) -> u32 {
-        const PRIMING_OVERHEAD: u32 = 3; // <|start|>assistant<|message|>
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TokenCounter {
+    exact: f64,
+}
 
-        let mut total = PRIMING_OVERHEAD;
-
-        for msg in &self.messages {
-            total += msg.estimate_tokens()
-        }
-
-        total
+impl TokenCounter {
+    pub(crate) fn add(&mut self, part: &(impl EstimateTokens + ?Sized)) -> u32 {
+        let before = self.exact.ceil();
+        self.exact += part.estimate_tokens_unrounded();
+        (self.exact.ceil() - before) as u32
     }
+}
+
+fn json(value: &Value) -> f64 {
+    let mut counter = TextCounter::default();
+    counter.push_json(value);
+    counter.tokens()
+}
+
+fn tools(additional_properties: &IndexMap<String, Value>) -> f64 {
+    ["tools", "functions"]
+        .iter()
+        .filter_map(|key| additional_properties.get(*key))
+        .filter(|tools| tools.as_array().is_some_and(|tools| !tools.is_empty()))
+        .map(|tools| TOOLS_OVERHEAD + TOOL_DEFINITION_RATIO * json(tools))
+        .sum()
+}
+
+fn sum<'a, T: EstimateTokens + ?Sized + 'a>(items: impl IntoIterator<Item = &'a T>) -> f64 {
+    items
+        .into_iter()
+        .map(EstimateTokens::estimate_tokens_unrounded)
+        .sum()
 }
 
 impl EstimateTokens for str {
-    /// Byte-based, biased high. More stable than word-splitting across code, JSON,
-    /// URLs, and CJK. ~4 bytes/token is the English/ASCII average under o200k-style
-    /// BPE; a smaller divisor overestimates.
-    fn estimate_tokens(&self) -> u32 {
-        (self.len() as f64 / 3.5).ceil() as u32 // s.len() is UTF-8 byte length
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        let mut counter = TextCounter::default();
+        counter.push(self);
+        counter.tokens()
     }
 }
 
-impl EstimateTokens for CommonChatCompletionMessage {
-    fn estimate_tokens(&self) -> u32 {
-        // ChatML-ish per-message frame: <|im_start|>{role}\n … <|im_end|>\n
-        // Harmony (gpt-oss) is heavier with channel markers, so treat this as a floor.
-        // Only a message that opens a frame (carries a role) pays it, so streaming
-        // deltas after the first count their text alone.
-        const PER_MESSAGE_OVERHEAD: u32 = 4;
+impl EstimateTokens for String {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        self.as_str().estimate_tokens_unrounded()
+    }
+}
 
-        let mut total = if self.additional_properties.contains_key("role") {
-            PER_MESSAGE_OVERHEAD
-        } else {
-            0
+impl<T: EstimateTokens> EstimateTokens for Option<T> {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        sum(self)
+    }
+}
+
+impl EstimateTokens for Value {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        let object = match self {
+            Value::Null => return 0.0,
+            Value::String(text) => {
+                return media::data_uri(text).unwrap_or_else(|| text.estimate_tokens_unrounded());
+            }
+            Value::Array(parts) => return sum(parts),
+            Value::Object(object) => object,
+            Value::Bool(_) | Value::Number(_) => return json(self),
         };
 
-        total += self
-            .reasoning_content()
-            .map_or(0, EstimateTokens::estimate_tokens)
-            + self.reasoning().map_or(0, EstimateTokens::estimate_tokens);
+        let field = |name: &str| object.get(name).map_or(0.0, |value| sum([value]));
 
-        // Tool calls cost tokens too: fn name + the arguments JSON string.
-        for call in self.tool_calls.iter().flatten() {
-            total += call
-                .function
-                .name
-                .as_deref()
-                .map_or(0, EstimateTokens::estimate_tokens)
-                + call
-                    .function
-                    .arguments
-                    .as_deref()
-                    .map_or(0, EstimateTokens::estimate_tokens)
-                + 4;
+        match object.get("type").and_then(Value::as_str) {
+            Some("image" | "image_url" | "input_image") => media::image(self),
+            Some("input_audio" | "audio") => media::audio(self),
+            Some("video" | "video_url" | "input_video") => media::video(),
+            Some("file" | "input_file") => media::document(self),
+            Some("document") => match self["source"]["type"].as_str() {
+                Some("text") => self["source"]["data"].estimate_tokens_unrounded(),
+                Some("content") => self["source"]["content"].estimate_tokens_unrounded(),
+                _ => media::document(self),
+            },
+            Some("message") => MESSAGE_OVERHEAD + field("content"),
+            Some("reasoning") => field("summary") + field("content"),
+            Some("function_call") => TOOL_CALL_OVERHEAD + field("name") + field("arguments"),
+            Some("function_call_output") => MESSAGE_OVERHEAD + field("output"),
+            Some("tool_result") => MESSAGE_OVERHEAD + field("content"),
+            Some("refusal") => field("refusal"),
+            None if object.contains_key("role") => MESSAGE_OVERHEAD + field("content"),
+            _ if object.get("text").is_some_and(Value::is_string) => field("text"),
+            _ => json(self),
         }
-
-        total
     }
 }
 
-impl EstimateTokens for ChatCompletionResponseMessage {
-    fn estimate_tokens(&self) -> u32 {
-        self.common.estimate_tokens() + self.content().map_or(0, EstimateTokens::estimate_tokens)
+impl EstimateTokens for CommonChatCompletionRequestBody {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        PRIMING_OVERHEAD + sum(&self.messages) + tools(&self.additional_properties)
     }
 }
 
 impl EstimateTokens for ChatCompletionRequestMessage {
-    fn estimate_tokens(&self) -> u32 {
-        const IMAGE_TOKENS: u32 = 1200; // flat, when dimensions/detail unknown
-        let total = self.common.estimate_tokens();
-
-        match &self.content {
-            Some(ChatCompletionRequestMessageContent::Text(s)) => total + s.estimate_tokens(),
-            Some(ChatCompletionRequestMessageContent::Parts(parts)) => {
-                parts.iter().fold(total, |total, part| {
-                    total
-                        + match part {
-                            ChatCompletionRequestMessageContentPart::Text { text, .. } => {
-                                text.estimate_tokens()
-                            }
-                            ChatCompletionRequestMessageContentPart::Other(_) => IMAGE_TOKENS, // audio/other modalities: their own flat constant
-                        }
-                })
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        MESSAGE_OVERHEAD
+            + self.common.estimate_tokens_unrounded()
+            + match &self.content {
+                Some(ChatCompletionRequestMessageContent::Text(text)) => {
+                    text.estimate_tokens_unrounded()
+                }
+                Some(ChatCompletionRequestMessageContent::Parts(parts)) => sum(parts),
+                None => 0.0,
             }
-            None => total, // e.g. assistant turn that only carries tool_calls
+    }
+}
+
+impl EstimateTokens for ChatCompletionRequestMessageContentPart {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        match self {
+            Self::Text { text, .. } => text.estimate_tokens_unrounded(),
+            Self::Other(part) => part.estimate_tokens_unrounded(),
         }
+    }
+}
+
+impl EstimateTokens for CommonChatCompletionMessage {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        let reasoning = sum(self.reasoning_content()) + sum(self.reasoning());
+
+        let tool_calls: f64 = self
+            .tool_calls
+            .iter()
+            .flatten()
+            .map(|call| {
+                let overhead = match call.function.name {
+                    Some(_) => TOOL_CALL_OVERHEAD,
+                    None => 0.0,
+                };
+
+                overhead + sum(&call.function.name) + sum(&call.function.arguments)
+            })
+            .sum();
+
+        reasoning + tool_calls
+    }
+}
+
+impl EstimateTokens for ChatCompletionResponseMessage {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        self.common.estimate_tokens_unrounded() + sum(self.content())
     }
 }
 
 impl EstimateTokens for CommonMessagesRequestBody {
-    fn estimate_tokens(&self) -> u32 {
-        const PRIMING_OVERHEAD: u32 = 3;
-
-        let mut total = PRIMING_OVERHEAD;
-
-        if let Some(system) = &self.system {
-            total += system.estimate_tokens();
-        }
-
-        for message in &self.messages {
-            total += message.estimate_tokens();
-        }
-
-        total
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        PRIMING_OVERHEAD
+            + self.system.estimate_tokens_unrounded()
+            + sum(&self.messages)
+            + tools(&self.additional_properties)
     }
 }
 
 impl EstimateTokens for MessageParam {
-    fn estimate_tokens(&self) -> u32 {
-        const PER_MESSAGE_OVERHEAD: u32 = 4;
-
-        PER_MESSAGE_OVERHEAD + self.content.estimate_tokens()
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        MESSAGE_OVERHEAD + self.content.estimate_tokens_unrounded()
     }
 }
 
 impl EstimateTokens for MessageContent {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match self {
-            MessageContent::Text(text) => text.estimate_tokens(),
-            MessageContent::Blocks(blocks) => blocks.iter().map(|b| b.estimate_tokens()).sum(),
+            MessageContent::Text(text) => text.estimate_tokens_unrounded(),
+            MessageContent::Blocks(blocks) => sum(blocks),
         }
     }
 }
 
 impl EstimateTokens for ContentBlock {
-    fn estimate_tokens(&self) -> u32 {
-        const IMAGE_TOKENS: u32 = 1200;
-
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match self {
-            ContentBlock::Text { text, .. } => text.estimate_tokens(),
-            ContentBlock::Thinking { thinking, .. } => thinking.estimate_tokens(),
+            ContentBlock::Text { text, .. } => text.estimate_tokens_unrounded(),
+            ContentBlock::Thinking { thinking, .. } => thinking.estimate_tokens_unrounded(),
             ContentBlock::ToolUse { name, input, .. } => {
-                name.estimate_tokens() + input.to_string().estimate_tokens() + 4
+                let input = match input.as_object() {
+                    Some(input) if input.is_empty() => 0.0,
+                    _ => json(input),
+                };
+
+                TOOL_CALL_OVERHEAD + name.estimate_tokens_unrounded() + input
             }
-            ContentBlock::Other(value) => match value.get("type").and_then(Value::as_str) {
-                Some("image") | Some("document") => IMAGE_TOKENS,
-                _ => value.to_string().estimate_tokens(),
-            },
+            ContentBlock::Other(block) => block.estimate_tokens_unrounded(),
         }
     }
 }
 
 impl EstimateTokens for ContentBlockDelta {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match self {
-            ContentBlockDelta::TextDelta { text, .. } => text.estimate_tokens(),
-            ContentBlockDelta::ThinkingDelta { thinking, .. } => thinking.estimate_tokens(),
-            ContentBlockDelta::InputJsonDelta { partial_json, .. } => {
-                partial_json.estimate_tokens()
+            ContentBlockDelta::TextDelta { text, .. } => text.estimate_tokens_unrounded(),
+            ContentBlockDelta::ThinkingDelta { thinking, .. } => {
+                thinking.estimate_tokens_unrounded()
             }
-            ContentBlockDelta::SignatureDelta { .. } => 0,
-            ContentBlockDelta::Other(_) => 0,
+            ContentBlockDelta::InputJsonDelta { partial_json, .. } => {
+                partial_json.estimate_tokens_unrounded()
+            }
+            ContentBlockDelta::SignatureDelta { .. } | ContentBlockDelta::Other(_) => 0.0,
         }
     }
 }
 
 impl EstimateTokens for CommonResponsesRequestBody {
-    fn estimate_tokens(&self) -> u32 {
-        const PRIMING_OVERHEAD: u32 = 3;
-
-        let mut total = PRIMING_OVERHEAD;
-
-        if let Some(instructions) = &self.instructions {
-            total += instructions.estimate_tokens() + 4;
-        }
-
-        total += match &self.input {
-            ResponsesInput::Text(text) => text.estimate_tokens() + 4,
-            ResponsesInput::Items(items) => items
-                .iter()
-                .map(|item| item.to_string().estimate_tokens() + 4)
-                .sum(),
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        let instructions = match &self.instructions {
+            Some(instructions) => MESSAGE_OVERHEAD + instructions.estimate_tokens_unrounded(),
+            None => 0.0,
         };
 
-        total
+        let input = match &self.input {
+            ResponsesInput::Text(text) => MESSAGE_OVERHEAD + text.estimate_tokens_unrounded(),
+            ResponsesInput::Items(items) => sum(items),
+        };
+
+        PRIMING_OVERHEAD + instructions + input + tools(&self.additional_properties)
     }
 }
 
 impl EstimateTokens for OutputItem {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match self {
-            OutputItem::Message { content, .. } => {
-                content.iter().map(EstimateTokens::estimate_tokens).sum()
-            }
+            OutputItem::Message { content, .. } => sum(content),
             OutputItem::Reasoning {
                 summary, content, ..
-            } => summary
-                .iter()
-                .chain(content.iter().flatten())
-                .map(EstimateTokens::estimate_tokens)
-                .sum(),
+            } => sum(summary) + sum(content.iter().flatten()),
             OutputItem::FunctionCall {
                 name, arguments, ..
-            } => name.estimate_tokens() + arguments.estimate_tokens(),
-            OutputItem::Other(_) => 0,
+            } => {
+                TOOL_CALL_OVERHEAD
+                    + name.estimate_tokens_unrounded()
+                    + arguments.estimate_tokens_unrounded()
+            }
+            OutputItem::Other(_) => 0.0,
         }
     }
 }
 
 impl EstimateTokens for ContentPart {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match self {
             ContentPart::OutputText { text, .. } | ContentPart::ReasoningText { text, .. } => {
-                text.estimate_tokens()
+                text.estimate_tokens_unrounded()
             }
-            ContentPart::Refusal { refusal, .. } => refusal.estimate_tokens(),
-            ContentPart::Other(_) => 0,
+            ContentPart::Refusal { refusal, .. } => refusal.estimate_tokens_unrounded(),
+            ContentPart::Other(_) => 0.0,
         }
     }
 }
 
 impl EstimateTokens for ReasoningPart {
-    fn estimate_tokens(&self) -> u32 {
-        self.text()
-            .map(EstimateTokens::estimate_tokens)
-            .unwrap_or(0)
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        sum(self.text())
     }
 }
 
 impl EstimateTokens for EmbeddingsRequestBody {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match &self.input {
-            EmbeddingsInput::Text(text) => text.estimate_tokens(),
-            EmbeddingsInput::Texts(texts) => texts.iter().map(|t| t.estimate_tokens()).sum(),
-            EmbeddingsInput::Tokens(tokens) => tokens.len() as u32,
-            EmbeddingsInput::TokenBatches(batches) => batches.iter().map(|b| b.len() as u32).sum(),
-        }
-    }
-}
-
-impl EstimateTokens for RerankRequestBody {
-    fn estimate_tokens(&self) -> u32 {
-        self.query.estimate_tokens()
-            + self
-                .documents
-                .iter()
-                .map(EstimateTokens::estimate_tokens)
-                .sum::<u32>()
-    }
-}
-
-impl EstimateTokens for SystemOneRequestBody {
-    /// Every question reads the state once, so the state is counted per question.
-    fn estimate_tokens(&self) -> u32 {
-        let state = self.state.estimate_tokens();
-
-        self.questions
-            .values()
-            .map(|question| {
-                state
-                    + serde_json::to_string(question)
-                        .map(|question| question.estimate_tokens())
-                        .unwrap_or_default()
-            })
-            .sum()
-    }
-}
-
-impl EstimateTokens for DecisionsRequestBody {
-    /// Every question reads the shared input once, so the input is counted per question.
-    fn estimate_tokens(&self) -> u32 {
-        let input = self.input.estimate_tokens();
-
-        self.questions
-            .iter()
-            .map(|question| {
-                input
-                    + serde_json::to_string(question)
-                        .map(|question| question.estimate_tokens())
-                        .unwrap_or_default()
-            })
-            .sum()
-    }
-}
-
-impl EstimateTokens for Value {
-    fn estimate_tokens(&self) -> u32 {
-        match self {
-            Value::String(text) => text.estimate_tokens(),
-            Value::Object(object) => match object.get("text").and_then(Value::as_str) {
-                Some(text) => text.estimate_tokens(),
-                None => self.to_string().estimate_tokens(),
-            },
-            other => other.to_string().estimate_tokens(),
+            EmbeddingsInput::Text(text) => text.estimate_tokens_unrounded(),
+            EmbeddingsInput::Texts(texts) => sum(texts),
+            EmbeddingsInput::Tokens(tokens) => tokens.len() as f64,
+            EmbeddingsInput::TokenBatches(batches) => token_batches(batches),
         }
     }
 }
 
 impl EstimateTokens for CommonCompletionRequestBody {
-    fn estimate_tokens(&self) -> u32 {
+    fn estimate_tokens_unrounded(&self) -> f64 {
         match &self.prompt {
-            CompletionPrompt::Text(text) => text.estimate_tokens(),
-            CompletionPrompt::Texts(texts) => texts.iter().map(|t| t.estimate_tokens()).sum(),
-            CompletionPrompt::Tokens(tokens) => tokens.len() as u32,
-            CompletionPrompt::TokenBatches(batches) => batches.iter().map(|b| b.len() as u32).sum(),
+            CompletionPrompt::Text(text) => text.estimate_tokens_unrounded(),
+            CompletionPrompt::Texts(texts) => sum(texts),
+            CompletionPrompt::Tokens(tokens) => tokens.len() as f64,
+            CompletionPrompt::TokenBatches(batches) => token_batches(batches),
         }
     }
+}
+
+fn token_batches(batches: &[Vec<u32>]) -> f64 {
+    batches.iter().map(|batch| batch.len() as f64).sum()
+}
+
+impl EstimateTokens for RerankRequestBody {
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        self.query.estimate_tokens_unrounded() + sum(&self.documents)
+    }
+}
+
+impl EstimateTokens for SystemOneRequestBody {
+    /// Every question reads the state once, so the state is counted per question.
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        questions(&self.state, self.questions.values())
+    }
+}
+
+impl EstimateTokens for DecisionsRequestBody {
+    /// Every question reads the shared input once, so the input is counted per question.
+    fn estimate_tokens_unrounded(&self) -> f64 {
+        questions(&self.input, &self.questions)
+    }
+}
+
+fn questions<Q: serde::Serialize>(
+    shared: &impl EstimateTokens,
+    questions: impl IntoIterator<Item = Q>,
+) -> f64 {
+    let shared = shared.estimate_tokens_unrounded();
+
+    questions
+        .into_iter()
+        .map(|question| shared + serde_json::to_value(question).map_or(0.0, |q| json(&q)))
+        .sum()
 }

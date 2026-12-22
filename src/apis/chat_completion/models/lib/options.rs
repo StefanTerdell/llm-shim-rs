@@ -20,6 +20,7 @@ pub struct ChatCompletionOptions<'a> {
     pub reasoning_remapping: Option<ChatCompletionReasoningRemappingConfig>,
     pub output_token_counting: OutputTokenCounting,
     pub non_streaming_mode: NonStreamingMode,
+    pub reject_remote_media: bool,
 }
 
 impl Default for ChatCompletionOptions<'_> {
@@ -33,6 +34,7 @@ impl Default for ChatCompletionOptions<'_> {
             reasoning_remapping: None,
             output_token_counting: OutputTokenCounting::default(),
             non_streaming_mode: NonStreamingMode::default(),
+            reject_remote_media: false,
         }
     }
 }
@@ -45,6 +47,11 @@ pub enum OutputTokenCounting {
 }
 
 impl ChatCompletionOptions<'_> {
+    pub fn with_reject_remote_media(mut self, reject: bool) -> Self {
+        self.reject_remote_media = reject;
+        self
+    }
+
     pub fn with_client(mut self, client: impl AsClone<Client>) -> Self {
         self.client = Some(client.as_clone());
         self

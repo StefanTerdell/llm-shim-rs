@@ -170,7 +170,10 @@ async fn estimates_input_once_per_question_when_usage_is_missing() {
     assert!(result.stats.input_tokens_is_estimate);
     assert!(result.body.usage.is_none());
     use llm_shim::traits::estimate_tokens::EstimateTokens;
-    assert_eq!(result.stats.input_tokens, 2 * one.estimate_tokens());
+    assert_eq!(
+        result.stats.input_tokens,
+        (2.0 * one.estimate_tokens_unrounded()).ceil() as u32
+    );
 }
 
 #[tokio::test]

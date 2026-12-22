@@ -425,7 +425,7 @@ mod throttling_and_dispatch {
     #[tokio::test]
     async fn slows_the_stream_down_to_max_tps_using_estimated_tokens() {
         const MAX_TPS: f32 = 100.0;
-        let chunk = "twelve bytes"; // 12 bytes -> ceil(12 / 3.5) = 4 estimated tokens
+        let chunk = "twelve bytes"; // 11 letters, 3.3 estimated tokens
         let server = MockSse::start(simple_text_script(&[chunk; 5], 3, 20)).await;
 
         let throttler = FixedTps(MAX_TPS);
@@ -437,7 +437,7 @@ mod throttling_and_dispatch {
 
         let stats = done_stats(&events);
         let estimated_total: u32 = stats.chunks.iter().map(|c| c.tokens).sum();
-        assert_eq!(estimated_total, 20);
+        assert_eq!(estimated_total, 17);
         let floor = Duration::from_secs_f32(estimated_total as f32 / MAX_TPS);
         assert!(
             elapsed >= floor - Duration::from_millis(20),

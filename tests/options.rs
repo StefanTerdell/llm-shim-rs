@@ -10,6 +10,7 @@ use llm_shim::{
         },
         streaming::streaming_chat_completion,
     },
+    error::Error,
     traits::max_tps::MaxTps,
 };
 use serde_json::json;
@@ -170,4 +171,32 @@ mod non_streaming_mode {
         assert_eq!(response.body.choices[0].message.content(), Some("hi"));
         assert_eq!(server.single_request()["stream"], json!(true));
     }
+}
+
+#[tokio::test]
+async fn rejects_remote_media_only_when_asked_and_before_sending() {
+    let server = MockSse::start(Script::sse([data(delta(0, "hi")), done()])).await;
+    let body = |url: &str| {
+        streaming_request(json!({"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}}
+        ]}]}))
+    };
+    let (remote, embedded) = ("https://example.com/a.png", "data:image/png;base64,aGk=");
+    let reject = || ChatCompletionOptions::default().with_reject_remote_media(true);
+
+    let refused = streaming_chat_completion(&server.url, body(remote), reject()).await;
+    assert!(matches!(refused, Err(Error::RemoteMedia)));
+    assert!(server.requests().is_empty());
+
+    for (body, options) in [
+        (body(embedded), reject()),
+        (body(remote), ChatCompletionOptions::default()),
+    ] {
+        assert!(
+            streaming_chat_completion(&server.url, body, options)
+                .await
+                .is_ok()
+        );
+    }
+    assert_eq!(server.requests().len(), 2);
 }

@@ -10,10 +10,11 @@ use crate::{
         },
     },
     error::Error,
+    remote_media,
     sse::{self, Event, JsonFrameBuffer},
     stats::StreamStats,
     tps_throttler::TpsThrottler,
-    traits::estimate_tokens::EstimateTokens,
+    traits::estimate_tokens::{EstimateTokens, TokenCounter},
 };
 
 use async_stream::try_stream;
@@ -28,6 +29,9 @@ pub async fn streaming_responses<'a>(
 ) -> Result<StreamingResponsesResponse<'a>, Error> {
     let body = body.into();
     let options = options.into().unwrap_or_default();
+    if options.reject_remote_media && remote_media::in_responses(&body.common) {
+        return Err(Error::RemoteMedia);
+    }
 
     let client = options.client.unwrap_or_default();
     let max_tps = options.max_tps;
@@ -49,6 +53,8 @@ pub async fn streaming_responses<'a>(
     let mut frames = JsonFrameBuffer::default();
 
     Ok(Box::pin(try_stream! {
+        let mut counter = TokenCounter::default();
+
         while let Some(Event { data, .. }) = stream.next().await.transpose()? {
             if data == "[DONE]" {
                 break;
@@ -95,17 +101,17 @@ pub async fn streaming_responses<'a>(
                     }
                 }
                 ResponsesStreamEvent::OutputItemAdded { item, .. } => {
-                    let tokens = item.estimate_tokens();
+                    let tokens = counter.add(item);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }
                 ResponsesStreamEvent::ContentPartAdded { part, .. } => {
-                    let tokens = part.estimate_tokens();
+                    let tokens = counter.add(part);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }
                 ResponsesStreamEvent::ReasoningSummaryPartAdded { part, .. } => {
-                    let tokens = part.text().map(EstimateTokens::estimate_tokens).unwrap_or(0);
+                    let tokens = counter.add(part);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }
@@ -114,7 +120,7 @@ pub async fn streaming_responses<'a>(
                 | ResponsesStreamEvent::ReasoningSummaryTextDelta { delta, .. }
                 | ResponsesStreamEvent::ReasoningTextDelta { delta, .. }
                 | ResponsesStreamEvent::FunctionCallArgumentsDelta { delta, .. } => {
-                    let tokens = delta.estimate_tokens();
+                    let tokens = counter.add(delta);
                     stats.output_tokens += tokens;
                     stats.chunks.push(pacer.pace(tokens).await);
                 }

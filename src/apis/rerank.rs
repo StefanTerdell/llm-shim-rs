@@ -7,6 +7,7 @@ use crate::{
         lib::options::RerankOptions,
     },
     error::{Error, send_checked},
+    remote_media,
     stats::StreamStats,
     tps_throttler::pace_once,
     traits::estimate_tokens::EstimateTokens,
@@ -24,6 +25,9 @@ pub async fn rerank<'a>(
 ) -> Result<RerankResponse, Error> {
     let body = body.into();
     let options = options.into().unwrap_or_default();
+    if options.reject_remote_media && remote_media::in_rerank(&body) {
+        return Err(Error::RemoteMedia);
+    }
     let client = options.client.unwrap_or_default();
 
     let mut request = client.post(url).json(&body);
