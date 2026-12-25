@@ -16,7 +16,13 @@ impl Merge for MessagesUsage {
     fn merge(mut self, rhs: Self) -> Self {
         self.input_tokens = rhs.input_tokens.or(self.input_tokens);
         self.output_tokens = rhs.output_tokens.or(self.output_tokens);
-        self.additional_properties.extend(rhs.additional_properties);
+        for (key, value) in rhs.additional_properties {
+            if value.is_null() {
+                self.additional_properties.entry(key).or_insert(value);
+            } else {
+                self.additional_properties.insert(key, value);
+            }
+        }
         self
     }
 }

@@ -314,6 +314,50 @@ mod non_streaming {
         );
     }
 
+    async fn folded_usage(start: serde_json::Value, delta: serde_json::Value) -> serde_json::Value {
+        let server = MockSse::start(Script::sse([
+            event(json!({"type": "message_start", "message": {"id": "m", "role": "assistant", "content": [], "model": "x", "usage": start}})),
+            event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": delta})),
+            event(message_stop()),
+        ]))
+        .await;
+
+        let response =
+            virtual_non_streaming_messages(&server.messages_url, non_streaming_request(), None)
+                .await
+                .unwrap();
+
+        serde_json::to_value(response.body.usage).unwrap()
+    }
+
+    #[tokio::test]
+    async fn null_usage_in_message_delta_keeps_the_counts_from_message_start() {
+        let usage = folded_usage(
+            json!({"input_tokens": 30, "output_tokens": 1, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 10}),
+            json!({"input_tokens": null, "output_tokens": 40, "cache_read_input_tokens": null, "cache_creation_input_tokens": null}),
+        )
+        .await;
+
+        assert_eq!(
+            usage,
+            json!({"input_tokens": 30, "output_tokens": 40, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 10})
+        );
+    }
+
+    #[tokio::test]
+    async fn later_usage_numbers_win_and_absent_ones_are_untouched() {
+        let usage = folded_usage(
+            json!({"input_tokens": 30, "output_tokens": 1, "cache_read_input_tokens": 20, "cache_creation_input_tokens": null, "service_tier": "standard"}),
+            json!({"output_tokens": 40, "cache_read_input_tokens": 25, "cache_creation_input_tokens": 0}),
+        )
+        .await;
+
+        assert_eq!(
+            usage,
+            json!({"input_tokens": 30, "output_tokens": 40, "cache_read_input_tokens": 25, "cache_creation_input_tokens": 0, "service_tier": "standard"})
+        );
+    }
+
     #[tokio::test]
     async fn surfaces_error_event() {
         let server = MockSse::start(Script::sse([
